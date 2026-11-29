@@ -19,4 +19,24 @@ $ZSI --check $T/p.zs >/dev/null 2>&1 && ok "--check" || bad "--check"
 $ZSI --compile $T/p.zs -o $T/bin >/dev/null 2>&1 && [ "$($T/bin)" = "b" ] && ok "--compile" || bad "--compile"
 $ZSI --clean-cache >/dev/null; [ -z "$(ls $ZSI_CACHE)" ] && ok "--clean-cache" || bad "--clean-cache"
 "$ZS/tests/run_conformance.sh" zsi | tail -1 | grep -q " 0 błędów" && ok conformance || bad conformance
+cat > $T/e2.zs <<'Z'
+extern "c" {
+    func getpid(): int;
+    func strlen(string $s): int;
+    func getenv(string $n): string;
+    func sqrt(float $x): float;
+}
+echo getpid() > 0, strlen("abcd"), getenv("ZS_NO_SUCH_VAR") === null, sqrt(9.0);
+Z
+cat > $T/u2.zs <<'Z'
+class R { public function close() { echo "close"; } }
+func f() { func g($x) { return $x + 1; } return g(1); }
+using new R() as $r { echo "body"; }
+echo f(), await f();
+Z
+[ "$($ZSI $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "extern libc" || bad "extern libc"
+[ "$($ZSI $T/u2.zs 2>/dev/null | tr '\n' ' ')" = "body close 2 2 " ] && ok "using/await/func zagnieżdżone" || bad "using/await/func zagnieżdżone"
+if $ZSC toolchain 2>/dev/null | grep -q "backend: LLVM-C API"; then
+    [ "$($ZSI --orc $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "--orc (JIT w procesie)" || bad "--orc (JIT w procesie)"
+else echo "skip --orc (brak LLVM-C API)"; fi
 exit $fail
