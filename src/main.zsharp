@@ -14,7 +14,7 @@ import Workspace.zbc;
  *   zsi --check plik.zs         tylko składnia;  --tokens plik.zs — zrzut tokenów
 ##
 
-func version(): string { return "zsi 0.1.0 (natywny: zsc/LLVM + trwały cache; --legacy: stage0)"; }
+func version(): string { return "zsi 0.2.0 (natywny: zsc/LLVM-C API + ORC JIT w procesie albo trwały cache; --legacy: stage0)"; }
 
 func usage(): void {
     echo "użycie:";
@@ -24,8 +24,9 @@ func usage(): void {
     echo "  zsi --compile <plik.zs> -o <binarka>    samodzielna binarka (zsc build)";
     echo "  zsi --emit-zbc <plik.zs> -o <plik.zbc>  przenośny pakiet .zbc";
     echo "  zsi --tokens <plik.zs> | --clean-cache | --cache-dir | --version | --help";
-    echo "opcje: --no-cache (zawsze kompiluj)  --zsc <ścieżka>  --legacy (uruchom przez stage0 zsc0: pełny język, .zbc)";
-    echo "zmienne: ZSC (ścieżka zsc), ZSI_CACHE (katalog cache), ZSC0 (stage0 dla --legacy), ZS_LLVM_BIN, ZS_LINKER";
+    echo "  zsi --orc <plik.zs> [argumenty...]      JIT w procesie (ORC LLJIT przez LLVM-C API, zsc jit): bez pliku wykonywalnego; gdy brak API — zwykła ścieżka z cache";
+    echo "opcje: --no-cache (zawsze kompiluj)  --zsc <ścieżka>  --legacy (uruchom przez stage0 zsc0: pełny język, .zbc)  --orc | --jit (JIT w procesie)";
+    echo "zmienne: ZSC (ścieżka zsc), ZSI_ORC=1 (domyślnie JIT w procesie), ZS_LLVM_API=0|1, ZS_LLVM_SHIM, ZSI_CACHE (katalog cache), ZSC0 (stage0 dla --legacy), ZS_LLVM_BIN, ZS_LINKER";
     echo "kody wyjścia: kod programu; 1 błąd kompilacji/pliku; 2 użycie; 3 brak zsc/LLVM";
 }
 
@@ -121,8 +122,25 @@ func mkdirs($path) {
 ##
  * Domyślne uruchomienie: zsc build -> cache -> exec. Błędy kompilacji są pokazywane (bez cichego fallbacku).
 ##
-func runNative(string $file, $rest, $zsc, bool $useCache): int {
+# czy zsc ma działające LLVM-C API (libzsllvm >= 21) => `zsc jit` dostępne
+func orcAvailable($zsc): bool {
+    try {
+        $r = Process.run($zsc, ["toolchain"]);
+        return $r["status"] === 0 && contains($r["stdout"], "backend: LLVM-C API");
+    } catch (Exception $e) { return false; }
+}
+
+func runNative(string $file, $rest, $zsc, bool $useCache, bool $orc = false): int {
     if (!exists_cmd($zsc)) { eecho("zsi: nie znaleziono zsc (" . $zsc . ") — zainstaluj lub ustaw ZSC / --zsc"); return 3; }
+    if ($orc) {
+        if (orcAvailable($zsc)) {
+            $av = ["jit", $file];
+            foreach ($rest as $x) { $av[] = $x; }
+            System.setEnv("ZS_ARG0", $file);
+            return Process.exec($zsc, $av);
+        }
+        eecho("zsi: LLVM-C API niedostępne (zsc toolchain) — używam kompilacji natywnej z cache");
+    }
     $dir = cacheDir();
     try { mkdirs($dir); } catch (Exception $e) { }
     $key = sourceKey($file, $zsc);
@@ -181,6 +199,7 @@ func main(): int {
     $zscGiven = null;
     $cache = true;
     $legacy = false;
+    $orc = System.env("ZSI_ORC") === "1";
     while ($i < count($args) && starts_with($args[$i], "-") && $args[$i] !== "-") {
         $a = $args[$i];
         if ($a === "--version") { echo version(); return 0; }
@@ -190,7 +209,7 @@ func main(): int {
         else if ($a === "--cache-dir") { echo cacheDir(); return 0; }
         else if ($a === "--no-cache") { $cache = false; }
         else if ($a === "--legacy") { $legacy = true; }
-        else if ($a === "--jit") { }
+        else if ($a === "--jit" || $a === "--orc") { $orc = true; }
         else if ($a === "--check") { $mode = "check"; }
         else if ($a === "--compile") { $mode = "compile"; }
         else if ($a === "--emit-zbc") { $mode = "zbc"; }
@@ -210,7 +229,7 @@ func main(): int {
         $rest = [];
         for ($j = $i; $j < count($args); $j++) { $rest[] = $args[$j]; }
         if ($legacy) { $av = ["run", $tmp]; foreach ($rest as $r0) { $av[] = $r0; } $rc = run0($av); }
-        else { $rc = runNative($tmp, $rest, $zsc, false); }
+        else { $rc = runNative($tmp, $rest, $zsc, false, $orc); }
         File.delete($tmp);
         Directory.remove($tdir);
         return $rc;
@@ -238,7 +257,7 @@ func main(): int {
         foreach ($rest as $r) { $argv[] = $r; }
         return run0($argv);
     }
-    return runNative($file, $rest, $zsc, $cache);
+    return runNative($file, $rest, $zsc, $cache, $orc);
 }
 
 exit(main());
