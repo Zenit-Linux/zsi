@@ -1,33 +1,37 @@
 import Workspace.lexer;
 import Workspace.zbc;
+import Workspace.parser;
+import Workspace.sema;
+import Workspace.link;
+import Workspace.ir;
+import Workspace.interp;
 
 ##
- * zsi — interpreter Z# (M6). Warstwy wykonania:
- *   1. stage0 z VM bajtkodową (tier 1: funkcje ze slotami zmiennych; `ZS_VM=0` wyłącza) — pełna semantyka języka,
- *   2. `--jit`: kompilacja całego programu do kodu natywnego (zsc → C/LLVM → cc) z trwałym cache (`~/.cache/zsi`, klucz = treść
- *      źródeł); kolejne uruchomienia startują natychmiast z gotowej binarki. Program poza podzbiorem natywnym (albo brak zsc/cc)
- *      działa dalej w warstwie 1 (znacznik `.fail` w cache zapobiega ponawianiu kompilacji).
- *   zsi plik.zs [arg...]        uruchom źródło lub pakiet .zbc
- *   zsi -e 'kod' [arg...]       uruchom fragment
- *   zsi --compile plik.zs -o x  samodzielna binarka (runtime + pakiet .zbc; bez źródeł i bez zsc0 u odbiorcy)
- *   zsi --emit-zbc plik.zs -o x pakiet .zbc (przenośny, deterministyczny)
- *   zsi --check plik.zs         tylko składnia;  --tokens plik.zs — zrzut tokenów
+ * zsi — interpreter Z#. Tryby wykonania:
+ *   zsi plik.zsharp [arg...]        INTERPRETER DRZEWA (tree-walk): własny interpreter IR napisany w Z#; bez zsc, LLVM i cc
+ *   zsi --jit plik.zsharp [arg...]  JIT: kompilacja LLVM w procesie (ORC LLJIT przez LLVM-C API, `zsc jit`); bez pliku wykonywalnego
+ *   zsi --native plik.zsharp        kompilacja AOT przez zsc z trwałym cache (`~/.cache/zsi`), potem uruchomienie binarki
+ *   zsi -e 'kod' [arg...]           uruchom fragment (interpreter; z --jit przez JIT)
+ *   zsi --check plik.zsharp         składnia + linkowanie + zgodność z IR (bez uruchamiania, bez zsc)
+ *   zsi --compile plik.zsharp -o x  samodzielna binarka (zsc build)
+ *   zsi --emit-zbc plik.zsharp -o x pakiet .zbc;  --tokens plik.zsharp — zrzut tokenów;  --legacy — stage0
 ##
 
-func version(): string { return "zsi 0.2.0 (natywny: zsc/LLVM-C API + ORC JIT w procesie albo trwały cache; --legacy: stage0)"; }
+func version(): string { return "zsi 0.3.0 (interpreter drzewa; --jit: LLVM ORC JIT w procesie przez zsc; --native: AOT z cache; --legacy: stage0)"; }
 
 func usage(): void {
     echo "użycie:";
-    echo "  zsi <plik.zs> [argumenty...]            kompiluje natywnie (zsc, LLVM >= 21), cache, uruchamia";
-    echo "  zsi -e <kod> [argumenty...]             fragment";
-    echo "  zsi --check <plik.zs>                   składnia + sema + zgodność z backendem natywnym";
-    echo "  zsi --compile <plik.zs> -o <binarka>    samodzielna binarka (zsc build)";
-    echo "  zsi --emit-zbc <plik.zs> -o <plik.zbc>  przenośny pakiet .zbc";
-    echo "  zsi --tokens <plik.zs> | --clean-cache | --cache-dir | --version | --help";
-    echo "  zsi --orc <plik.zs> [argumenty...]      JIT w procesie (ORC LLJIT przez LLVM-C API, zsc jit): bez pliku wykonywalnego; gdy brak API — zwykła ścieżka z cache";
-    echo "opcje: --no-cache (zawsze kompiluj)  --zsc <ścieżka>  --legacy (uruchom przez stage0 zsc0: pełny język, .zbc)  --orc | --jit (JIT w procesie)";
-    echo "zmienne: ZSC (ścieżka zsc), ZSI_ORC=1 (domyślnie JIT w procesie), ZS_LLVM_API=0|1, ZS_LLVM_SHIM, ZSI_CACHE (katalog cache), ZSC0 (stage0 dla --legacy), ZS_LLVM_BIN, ZS_LINKER";
-    echo "kody wyjścia: kod programu; 1 błąd kompilacji/pliku; 2 użycie; 3 brak zsc/LLVM";
+    echo "  zsi <plik.zsharp> [argumenty...]            interpreter drzewa (tree-walk) — bez zsc/LLVM/cc";
+    echo "  zsi --jit <plik.zsharp> [argumenty...]      JIT LLVM w procesie (ORC LLJIT, LLVM-C API przez zsc jit; wymaga zsc z LLVM >= 21)";
+    echo "  zsi --native <plik.zsharp> [argumenty...]   kompilacja AOT (zsc) z trwałym cache, potem uruchomienie";
+    echo "  zsi -e <kod> [argumenty...]                 fragment (interpreter; z --jit: JIT)";
+    echo "  zsi --check <plik.zsharp>                   składnia + linkowanie + zgodność z IR";
+    echo "  zsi --compile <plik.zsharp> -o <binarka>    samodzielna binarka (zsc build)";
+    echo "  zsi --emit-zbc <plik.zsharp> -o <plik.zbc>  przenośny pakiet .zbc";
+    echo "  zsi --tokens <plik.zsharp> | --clean-cache | --cache-dir | --version | --help";
+    echo "opcje: --no-cache (z --native: zawsze kompiluj)  --zsc <ścieżka>  --legacy (stage0 zsc0: pełny język, .zbc)";
+    echo "zmienne: ZSC (ścieżka zsc), ZSI_JIT=1 (domyślnie JIT), ZS_LLVM_API=0|1, ZS_LLVM_SHIM, ZSI_CACHE (katalog cache), ZSC0 (stage0 dla --legacy), ZS_LLVM_BIN, ZS_LINKER";
+    echo "kody wyjścia: kod programu; 1 błąd kompilacji/pliku/wykonania; 2 użycie; 3 brak zsc/LLVM (tylko --jit/--native/--compile)";
 }
 
 func exists_cmd($c): bool {
@@ -89,7 +93,7 @@ func sourceKey(string $file, string $zsc): string {
     $names = Directory.list($dir);
     sort($names);
     foreach ($names as $n) {
-        if ((ends_with($n, ".zs") || ends_with($n, ".zsharp")) && $dir . "/" . $n !== $file) {
+        if (ends_with($n, ".zsharp") && $dir . "/" . $n !== $file) {
             $acc .= "\0" . $n . "\0" . File.read($dir . "/" . $n);
         }
     }
@@ -139,7 +143,12 @@ func runNative(string $file, $rest, $zsc, bool $useCache, bool $orc = false): in
             System.setEnv("ZS_ARG0", $file);
             return Process.exec($zsc, $av);
         }
-        eecho("zsi: LLVM-C API niedostępne (zsc toolchain) — używam kompilacji natywnej z cache");
+        if (System.env("ZSI_JIT_FALLBACK") !== "1") {
+            eecho("zsi: --jit wymaga LLVM-C API (libzsllvm z LLVM >= 21: zbuduj runtime/llvm/zsllvm.c, ustaw ZS_LLVM_SHIM; zsc doctor pokaże szczegóły).");
+            eecho("zsi: bez JIT uruchom `zsi plik.zsharp` (interpreter drzewa) albo `zsi --native` (AOT z cache); ZSI_JIT_FALLBACK=1 włącza awaryjne --native.");
+            return 3;
+        }
+        eecho("zsi: LLVM-C API niedostępne — ZSI_JIT_FALLBACK=1: używam kompilacji natywnej z cache");
     }
     $dir = cacheDir();
     try { mkdirs($dir); } catch (Exception $e) { }
@@ -190,6 +199,42 @@ func compile(string $file, string $out, $zsc): int {
     return Process.exec($zsc, ["build", $file, "-o", $out]);
 }
 
+##
+ * Przygotowanie programu do interpretacji: parser -> sema -> link -> IR. Zwraca IR albo null (błędy na stderr).
+##
+func prepare(string $file, string $src) {
+    try { $ast = parser.parse($src); }
+    catch (Exception $e) { eecho($file . ":" . $e->getMessage()); return null; }
+    $r = sema.analyze($ast);
+    foreach ($r["warnings"] as $w) { eecho($file . ":" . $w[0] . ": ostrzeżenie: " . $w[1]); }
+    $lk = link.link($ast, $file);
+    if (count($lk["errors"]) > 0) {
+        foreach ($lk["errors"] as $e) { eecho($e[3] . ":" . $e[0] . ": błąd [" . $e[1] . "]: " . $e[2]); }
+        return null;
+    }
+    $res = ir.lower_ex($lk["ast"], true);
+    if (count($res["errors"]) > 0) {
+        foreach ($res["errors"] as $e) { eecho($file . ":" . $e[0] . ": błąd [" . $e[1] . "]: " . $e[2]); }
+        return null;
+    }
+    return $res;
+}
+
+func interpret(string $file, string $src, $rest): int {
+    $res = prepare($file, $src);
+    if ($res === null) { return 1; }
+    $argv = [$file];
+    foreach ($rest as $x) { $argv[] = $x; }
+    return interp.run($res, $argv);
+}
+
+func checkOnly(string $file): int {
+    $res = prepare($file, File.read($file));
+    if ($res === null) { return 1; }
+    echo "zsi: " . $file . " — ok (" . count($res["order"]) . " funkcji)";
+    return 0;
+}
+
 func main(): int {
     $args = System.args();
     $i = 1;
@@ -199,7 +244,8 @@ func main(): int {
     $zscGiven = null;
     $cache = true;
     $legacy = false;
-    $orc = System.env("ZSI_ORC") === "1";
+    $orc = System.env("ZSI_JIT") === "1" || System.env("ZSI_ORC") === "1";
+    $native = false;
     while ($i < count($args) && starts_with($args[$i], "-") && $args[$i] !== "-") {
         $a = $args[$i];
         if ($a === "--version") { echo version(); return 0; }
@@ -210,6 +256,7 @@ func main(): int {
         else if ($a === "--no-cache") { $cache = false; }
         else if ($a === "--legacy") { $legacy = true; }
         else if ($a === "--jit" || $a === "--orc") { $orc = true; }
+        else if ($a === "--native" || $a === "--aot") { $native = true; }
         else if ($a === "--check") { $mode = "check"; }
         else if ($a === "--compile") { $mode = "compile"; }
         else if ($a === "--emit-zbc") { $mode = "zbc"; }
@@ -229,7 +276,8 @@ func main(): int {
         $rest = [];
         for ($j = $i; $j < count($args); $j++) { $rest[] = $args[$j]; }
         if ($legacy) { $av = ["run", $tmp]; foreach ($rest as $r0) { $av[] = $r0; } $rc = run0($av); }
-        else { $rc = runNative($tmp, $rest, $zsc, false, $orc); }
+        else if ($orc || $native) { $rc = runNative($tmp, $rest, $zsc, false, $orc); }
+        else { $rc = interpret($tmp, $code . "\n", $rest); }
         File.delete($tmp);
         Directory.remove($tdir);
         return $rc;
@@ -243,7 +291,7 @@ func main(): int {
     if ($mode === "tokens") { return dumpTokens($file); }
     if ($mode === "check") {
         if ($legacy) { return run0(["check", $file]); }
-        return Process.exec($zsc, ["check", "--native", $file]);
+        return checkOnly($file);
     }
     if ($mode === "zbc") { if ($out === null) { eecho("zsi: --emit-zbc wymaga -o"); return 2; } return pack($file, $out); }
     if ($mode === "compile") {
@@ -257,7 +305,8 @@ func main(): int {
         foreach ($rest as $r) { $argv[] = $r; }
         return run0($argv);
     }
-    return runNative($file, $rest, $zsc, $cache, $orc);
+    if ($orc || $native) { return runNative($file, $rest, $zsc, $cache, $orc); }
+    return interpret($file, File.read($file), $rest);
 }
 
 exit(main());
