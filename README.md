@@ -42,4 +42,4 @@ Klucz: źródła programu i jego katalogu + wersja i stempel `zsc`. Cache: `ZSI_
 `zsc` znajdowany jest przez `--zsc`, `ZSC`, obok binarki `zsi`, potem `PATH`.
 Kody wyjścia: kod programu; 1 błąd kompilacji/pliku/wykonania; 2 użycie; 3 brak zsc/LLVM (tylko `--jit`/`--native`/`--compile`).
 `--legacy` (i pliki `.zbc`) uruchamiają stage0 (`ZSC0`) — tylko zgodność wsteczna.
-Testy: `tests/run.sh`.
+Testy: `zsi tests/run.zsharp` (dawne `tests/run.sh` przepisane na Z#).
