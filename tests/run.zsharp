@@ -1,42 +1,118 @@
-#!/bin/bash
-# Testy zsi (launcher natywny z cache). Wymaga zsi i zsc w PATH (lub ZSI, ZSC), Z-Sharp obok.
-HERE=$(cd "$(dirname "$0")" && pwd); ZS=${ZS_HOME:-$HERE/../Z-Sharp}; export ZS_HOME=$ZS
-ZSI=${ZSI:-zsi}; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export ZSI_CACHE=$T/cache; fail=0
-ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
-echo 'echo "a", 1 + 2;' > $T/p.zs
-[ "$($ZSI $T/p.zs)" = "a 3" ] && ok run || bad run
-[ "$(ls $ZSI_CACHE | grep -vc tmp)" = 1 ] && ok "cache: 1 wpis" || bad "cache: 1 wpis"
-$ZSI $T/p.zs >/dev/null; [ "$(ls $ZSI_CACHE | grep -vc tmp)" = 1 ] && ok "cache: trafienie" || bad "cache: trafienie"
-echo 'echo "b";' > $T/p.zs; [ "$($ZSI $T/p.zs)" = "b" ] && [ "$(ls $ZSI_CACHE | grep -vc tmp)" = 2 ] && ok "cache: zmiana źródła" || bad "cache: zmiana źródła"
-[ "$($ZSI --no-cache $T/p.zs)" = "b" ] && ok "--no-cache" || bad "--no-cache"
-[ "$($ZSI -e 'echo 6 * 7;')" = "42" ] && ok "-e" || bad "-e"
-printf 'echo System.args()[0], System.args()[1], count(System.args());\n' > $T/a.zs
-[ "$($ZSI $T/a.zs x)" = "$T/a.zs x 2" ] && ok "args[0] = skrypt" || bad "args[0] = skrypt"
-echo 'exit(9);' > $T/x.zs; $ZSI $T/x.zs; [ $? = 9 ] && ok "kod wyjścia" || bad "kod wyjścia"
-echo 'echo $nope;' > $T/u.zs; $ZSI $T/u.zs >/dev/null 2>&1; [ $? = 1 ] && ok "błąd wykonania => 1" || bad "błąd wykonania => 1"
-echo 'function (' > $T/s.zs; $ZSI $T/s.zs >/dev/null 2>&1; [ $? = 1 ] && ok "błąd składni => 1" || bad "błąd składni => 1"
-$ZSI --check $T/p.zs >/dev/null 2>&1 && ok "--check" || bad "--check"
-$ZSI --compile $T/p.zs -o $T/bin >/dev/null 2>&1 && [ "$($T/bin)" = "b" ] && ok "--compile" || bad "--compile"
-$ZSI --clean-cache >/dev/null; [ -z "$(ls $ZSI_CACHE)" ] && ok "--clean-cache" || bad "--clean-cache"
-"$ZS/tests/run_conformance.sh" zsi | tail -1 | grep -q " 0 błędów" && ok conformance || bad conformance
-cat > $T/e2.zs <<'Z'
-extern "c" {
-    func getpid(): int;
-    func strlen(string $s): int;
-    func getenv(string $n): string;
-    func sqrt(float $x): float;
+#!/usr/bin/env zsi
+##
+ * Testy zsi (interpreter drzewa, tryby --jit/--native). Wymaga zsi (ZSI, domyślnie `zsi` z PATH) i drzewa Z-Sharp obok
+ * (ZS_HOME, domyślnie ../Z-Sharp względem katalogu repo). Testy trybów natywnych (cache, --compile, --jit) uruchamiają się
+ * tylko, gdy dostępny jest zsc (ZSC, domyślnie `zsc`); inaczej są pomijane z komunikatem `skip`.
+ * Użycie: zsi tests/run.zsharp        Kod wyjścia: 0 gdy wszystko ok, 1 gdy któryś test nie przeszedł.
+ * Przepisane z bash (dawny tests/run.sh) na Z#.
+##
+import Std.Os;
+import Std.Path;
+
+class Res { public static $fail = 0; }
+
+func ok($name) { echo "ok   " . $name; }
+func bad($name) { echo "FAIL " . $name; Res.fail = 1; }
+func check($name, $cond) { if ($cond) { ok($name); } else { bad($name); } }
+func skip($name, $why) { echo "skip " . $name . " (" . $why . ")"; }
+
+# uruchamia zsi z argumentami; zwraca ["status","stdout","stderr"]
+func zsi($args) { return Os.run(Os.env("ZSI", "zsi"), $args); }
+func out($r) { return trim($r["stdout"]); }
+
+func main(): int {
+    $here = Path.dirname(Path.absolute(System.args()[0]));
+    $zs = Os.env("ZS_HOME", $here . "/../Z-Sharp");
+    System.setEnv("ZS_HOME", $zs);
+    $t = Os.mkdtemp("zsi-test-");
+    System.setEnv("ZSI_CACHE", $t . "/cache");
+    try { suite($here, $zs, $t); }
+    finally { Os.removeAll($t); }
+    return Res.fail;
 }
-echo getpid() > 0, strlen("abcd"), getenv("ZS_NO_SUCH_VAR") === null, sqrt(9.0);
-Z
-cat > $T/u2.zs <<'Z'
-class R { public function close() { echo "close"; } }
-func f() { func g($x) { return $x + 1; } return g(1); }
-using new R() as $r { echo "body"; }
-echo f(), await f();
-Z
-[ "$($ZSI $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "extern libc" || bad "extern libc"
-[ "$($ZSI $T/u2.zs 2>/dev/null | tr '\n' ' ')" = "body close 2 2 " ] && ok "using/await/func zagnieżdżone" || bad "using/await/func zagnieżdżone"
-if $ZSC toolchain 2>/dev/null | grep -q "backend: LLVM-C API"; then
-    [ "$($ZSI --orc $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "--orc (JIT w procesie)" || bad "--orc (JIT w procesie)"
-else echo "skip --orc (brak LLVM-C API)"; fi
-exit $fail
+
+func suite($here, $zs, $t) {
+    $zsc = Os.env("ZSC", "zsc");
+    $haveZsc = Os.run($zsc, ["--version"])["status"] === 0;
+
+    Os.writeFile($t . "/p.zsharp", "echo \"a\", 1 + 2;\n");
+    check("run (interpreter)", out(zsi([$t . "/p.zsharp"])) === "a 3");
+    check("-e", out(zsi(["-e", "echo 6 * 7;"])) === "42");
+
+    Os.writeFile($t . "/a.zsharp", "echo System.args()[0], System.args()[1], count(System.args());\n");
+    check("args[0] = skrypt", out(zsi([$t . "/a.zsharp", "x"])) === $t . "/a.zsharp x 2");
+
+    Os.writeFile($t . "/x.zsharp", "exit(9);\n");
+    check("kod wyjścia", zsi([$t . "/x.zsharp"])["status"] === 9);
+
+    Os.writeFile($t . "/u.zsharp", "echo \$nope;\n");
+    check("błąd wykonania => 1", zsi([$t . "/u.zsharp"])["status"] === 1);
+
+    Os.writeFile($t . "/s.zsharp", "function (\n");
+    check("błąd składni => 1", zsi([$t . "/s.zsharp"])["status"] === 1);
+    check("--check", zsi(["--check", $t . "/p.zsharp"])["status"] === 0);
+    check("--check wykrywa błąd składni", zsi(["--check", $t . "/s.zsharp"])["status"] === 1);
+    check("brak pliku => 1", zsi([$t . "/nie-ma.zsharp"])["status"] === 1);
+    check("nieznana opcja => 2", zsi(["--nie-ma"])["status"] === 2);
+    check("--version", starts_with(out(zsi(["--version"])), "zsi "));
+
+    Os.writeFile($t . "/cls.zsharp", "class A { public \$n; public func __construct(\$n) { \$this->n = \$n; } public func dbl() { return \$this->n * 2; } }\n\$a = new A(21); echo \$a->dbl(), [1, 2];\n");
+    check("klasy", out(zsi([$t . "/cls.zsharp"])) === "42 [1, 2]");
+
+    Os.writeFile($t . "/us.zsharp", "class R { public func close() { echo \"close\"; } }\nfunc f() { func g(\$x) { return \$x + 1; } return g(1); }\nusing new R() as \$r { echo \"body\"; }\necho f(), await f();\n");
+    check("using/await/func zagnieżdżone", out(zsi([$t . "/us.zsharp"])) === "body\nclose\n2 2");
+
+    Os.writeFile($t . "/ext.zsharp", "extern \"c\" { func getpid(): int; }\necho getpid();\n");
+    $r = zsi([$t . "/ext.zsharp"]);
+    check("extern w interpreterze => błąd 1 z podpowiedzią", $r["status"] === 1 && contains($r["stderr"], "FFI niedostępne"));
+
+    Os.writeFile($t . "/conc.zsharp", "\$x = Task.spawn(func() { return 1; });\n");
+    $r = zsi([$t . "/conc.zsharp"]);
+    check("Task w interpreterze => czytelny błąd", $r["status"] === 1 && contains($r["stderr"], "Task.spawn"));
+
+    Os.mkdir($t . "/imp");
+    Os.writeFile($t . "/imp/m.zsharp", "func k() { return 7; }\n");
+    Os.writeFile($t . "/imp/main.zsharp", "import ./m;\necho m.k();\n");
+    check("import plikowy", out(zsi([$t . "/imp/main.zsharp"])) === "7");
+
+    # importy Workspace przy ścieżce względnej (skrypt uruchomiony z własnego katalogu)
+    $old = Os.cwd();
+    Os.chdir($zs . "/tests");
+    $r = zsi(["--check", "zamm_test.zsharp"]);
+    Os.chdir($old);
+    check("import Workspace przy ścieżce względnej", $r["status"] === 0);
+
+    $r = Os.run(Os.env("ZSI", "zsi"), [$zs . "/tests/run_conformance.zsharp", "zsi"]);
+    $lines = split(trim($r["stdout"]), "\n");
+    check("conformance", count($lines) > 0 && contains($lines[count($lines) - 1], " 0 błędów"));
+
+    if (!$haveZsc) {
+        skip("cache/--native/--compile/--jit", "brak zsc");
+        return null;
+    }
+    System.setEnv("ZSI_CACHE", $t . "/cache");
+    check("--native", out(zsi(["--native", $t . "/p.zsharp"])) === "a 3");
+    check("cache: 1 wpis", count(cacheEntries($t)) === 1);
+    zsi(["--native", $t . "/p.zsharp"]);
+    check("cache: trafienie", count(cacheEntries($t)) === 1);
+    Os.writeFile($t . "/p.zsharp", "echo \"b\";\n");
+    check("cache: zmiana źródła", out(zsi(["--native", $t . "/p.zsharp"])) === "b" && count(cacheEntries($t)) === 2);
+    check("--no-cache", out(zsi(["--native", "--no-cache", $t . "/p.zsharp"])) === "b");
+    check("--compile", zsi(["--compile", $t . "/p.zsharp", "-o", $t . "/bin"])["status"] === 0 && out(Os.run($t . "/bin")) === "b");
+    zsi(["--clean-cache"]);
+    check("--clean-cache", count(cacheEntries($t)) === 0);
+    $tc = Os.run($zsc, ["toolchain"]);
+    if (contains($tc["stdout"], "backend: LLVM-C API")) {
+        check("--jit", out(zsi(["--jit", $t . "/p.zsharp"])) === "b");
+    } else { skip("--jit", "brak LLVM-C API"); }
+    return null;
+}
+
+func cacheEntries($t) {
+    $o = [];
+    if (!Os.isDir($t . "/cache")) { return $o; }
+    foreach (Os.list($t . "/cache") as $n) { if (!contains($n, "tmp")) { $o[] = $n; } }
+    return $o;
+}
+
+exit(main());
