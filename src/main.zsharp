@@ -5,6 +5,7 @@ import Workspace.sema;
 import Workspace.link;
 import Workspace.ir;
 import Workspace.interp;
+import Workspace.features;
 
 ##
  * zsi — interpreter Z#. Tryby wykonania:
@@ -17,7 +18,7 @@ import Workspace.interp;
  *   zsi --emit-zbc plik.zsharp -o x pakiet .zbc;  --tokens plik.zsharp — zrzut tokenów;  --legacy — stage0
 ##
 
-func version(): string { return "zsi 0.3.0 (interpreter drzewa; --jit: LLVM ORC JIT w procesie przez zsc; --native: AOT z cache; --legacy: stage0)"; }
+func version(): string { return "zsi 0.2.0 (interpreter drzewa; --jit: LLVM ORC JIT w procesie przez zsc; --native: AOT z cache; --legacy: stage0)"; }
 
 func usage(): void {
     echo "użycie:";
@@ -89,7 +90,7 @@ func fnv(string $s, $seed): string {
 # klucz = skrót źródeł programu i jego katalogu (importy względne) + wersja i stempel zsc
 func sourceKey(string $file, string $zsc): string {
     $dir = System.dirname($file);
-    $acc = File.read($file);
+    $acc = File.read($file) . "\0cfg:" . features.stamp();
     $names = Directory.list($dir);
     sort($names);
     foreach ($names as $n) {
@@ -229,7 +230,7 @@ func interpret(string $file, string $src, $rest): int {
 }
 
 func checkOnly(string $file): int {
-    $res = prepare($file, File.read($file));
+    $res = prepare($file, features.load($file));
     if ($res === null) { return 1; }
     echo "zsi: " . $file . " — ok (" . count($res["order"]) . " funkcji)";
     return 0;
@@ -306,7 +307,7 @@ func main(): int {
         return run0($argv);
     }
     if ($orc || $native) { return runNative($file, $rest, $zsc, $cache, $orc); }
-    return interpret($file, File.read($file), $rest);
+    return interpret($file, features.load($file), $rest);
 }
 
 exit(main());
