@@ -1,6 +1,7 @@
 [package]
 name = "zsi"
-version = "0.1"
+version = "0.2.0"
+edition = "0.2"
 kind = "bin"
 entry = "src/main.zsharp"
 description = "Interpreter Z# (launcher -> stage0, docelowo bytecode VM + JIT)"
