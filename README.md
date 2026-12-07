@@ -1,5 +1,7 @@
 # zsi — uruchamianie Z#
 
+**Wersja 0.2.0** (numeracja: `Z-Sharp/docs/VERSIONING.md`). Obsługuje cechy i kompilację warunkową `#[when(...)]` (edycja 0.2) przez zmienne `ZS_FEATURES`, `ZS_FLAGS`, `ZS_PROFILE`, `ZS_EDITION` — zob. `Z-Sharp/docs/FEATURES.md`.
+
 `zsi` ma trzy tryby wykonania; domyślny nie potrzebuje żadnego kompilatora.
 
 | Polecenie | Tryb | Wymaga |
