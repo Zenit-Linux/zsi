@@ -208,7 +208,12 @@ func prepare(string $file, string $src) {
     catch (Exception $e) { eecho($file . ":" . $e->getMessage()); return null; }
     $r = sema.analyze($ast);
     foreach ($r["warnings"] as $w) { eecho($file . ":" . $w[0] . ": ostrzeżenie: " . $w[1]); }
+    # interpreter drzewa ma własną reprezentację wartości, więc nie może wykonywać kodu runtime'u opartego na pamięci (Raw.*): link w trybie c
+    # (wbudowane funkcje interpretera); dla procesów potomnych (zsc) przywracamy ZS_RT, żeby tam obowiązywał tryb domyślny (Z#)
+    $rt0 = System.env("ZS_RT");
+    System.setEnv("ZS_RT", "c");
     $lk = link.link($ast, $file);
+    System.setEnv("ZS_RT", $rt0 ?? "");
     if (count($lk["errors"]) > 0) {
         foreach ($lk["errors"] as $e) { eecho($e[3] . ":" . $e[0] . ": błąd [" . $e[1] . "]: " . $e[2]); }
         return null;
