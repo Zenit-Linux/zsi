@@ -18,7 +18,7 @@ import Workspace.features;
  *   zsi --emit-zbc plik.zsharp -o x pakiet .zbc;  --tokens plik.zsharp — zrzut tokenów;  --legacy — stage0
 ##
 
-func version(): string { return "zsi 0.2.0 (interpreter drzewa; --jit: LLVM ORC JIT w procesie przez zsc; --native: AOT z cache; --legacy: stage0)"; }
+func version(): string { return "zsi 0.3.0 (interpreter drzewa; --jit: LLVM ORC JIT w procesie przez zsc; --native: AOT z cache; --legacy: stage0)"; }
 
 func usage(): void {
     echo "użycie:";
